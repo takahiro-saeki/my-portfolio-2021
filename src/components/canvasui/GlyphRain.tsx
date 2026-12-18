@@ -4,7 +4,6 @@ import {
   useEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactNode,
 } from "react";
 
@@ -52,9 +51,9 @@ export interface GlyphRainOptions {
 }
 
 export interface GlyphRainElements {
-  /** Canvas with layoutsubtree that hosts the HTML content. */
-  source: HTMLCanvasElement;
-  /** The element inside the source canvas that gets captured. */
+  /** Optional capture canvas. Omit to render only the rain. */
+  source?: HTMLCanvasElement;
+  /** Content element used for scroll and pointer interaction. */
   content: HTMLElement;
   /** Canvas the WebGL effect renders to. */
   output: HTMLCanvasElement;
@@ -369,12 +368,12 @@ export function createGlyphRain(
   });
   if (!gl || gl.isContextLost()) return null;
 
-  const sourceCtx = source.getContext("2d") as ElementImageContext | null;
-  const paintable = source as PaintableCanvas;
+  const sourceCtx = source?.getContext("2d") as ElementImageContext | null;
+  const paintable: PaintableCanvas | undefined = source;
   const htmlInCanvas = Boolean(
     sourceCtx &&
     typeof sourceCtx.drawElementImage === "function" &&
-    typeof paintable.requestPaint === "function",
+    typeof paintable?.requestPaint === "function",
   );
 
   let contentDirty = false;
@@ -407,7 +406,7 @@ export function createGlyphRain(
     return 0;
   }
 
-  if (htmlInCanvas) {
+  if (paintable && htmlInCanvas) {
     paintable.onpaint = () => {
       try {
         sourceCtx!.reset();
@@ -515,7 +514,7 @@ export function createGlyphRain(
       output.width = width;
       output.height = height;
     }
-    if (htmlInCanvas) {
+    if (source && paintable && htmlInCanvas) {
       const cssWidth = Math.max(1, Math.round(source.clientWidth));
       const cssHeight = Math.max(1, Math.round(source.clientHeight));
       if (
@@ -532,7 +531,7 @@ export function createGlyphRain(
   syncCanvasSize();
 
   function uploadContent() {
-    if (!htmlInCanvas || !contentDirty) return;
+    if (!source || !htmlInCanvas || !contentDirty) return;
     contentDirty = false;
     pageLum = readPageLum();
     gl!.bindTexture(gl!.TEXTURE_2D, contentTexture);
@@ -842,7 +841,7 @@ export function createGlyphRain(
       gl!.deleteShader(vertexShader);
       gl!.deleteShader(fragmentShader);
       gl!.deleteBuffer(quad);
-      if (htmlInCanvas) paintable.onpaint = null;
+      if (paintable && htmlInCanvas) paintable.onpaint = null;
     },
   };
 }
@@ -853,43 +852,30 @@ export interface GlyphRainProps extends GlyphRainOptions {
   style?: React.CSSProperties;
 }
 
-const emptySubscribe = () => () => {};
-
 export function GlyphRain({
   children,
   className,
   style,
   ...options
 }: GlyphRainProps) {
-  const sourceRef = useRef<HTMLCanvasElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const outputRef = useRef<HTMLCanvasElement>(null);
   const instanceRef = useRef<GlyphRainInstance | null>(null);
   const [initialOptions] = useState(options);
-  const [failed, setFailed] = useState(false);
-
-  const supported = useSyncExternalStore(
-    emptySubscribe,
-    supportsHtmlInCanvas,
-    () => false,
-  );
-  const native = supported && !failed;
 
   useEffect(() => {
-    const source = sourceRef.current;
     const content = contentRef.current;
     const output = outputRef.current;
-    if (!source || !content || !output) return;
+    if (!content || !output) return;
     instanceRef.current = createGlyphRain(
-      { source, content, output },
+      { content, output },
       initialOptions,
     );
-    if (native && !instanceRef.current) setFailed(true);
     return () => {
       instanceRef.current?.destroy();
       instanceRef.current = null;
     };
-  }, [initialOptions, native]);
+  }, [initialOptions]);
 
   useEffect(() => {
     instanceRef.current?.setOptions(options);
@@ -897,44 +883,6 @@ export function GlyphRain({
 
   return (
     <div className={className} style={{ position: "relative", ...style }}>
-      <canvas
-        ref={sourceRef}
-        // @ts-expect-error experimental html-in-canvas attribute
-        layoutsubtree="true"
-        suppressHydrationWarning
-        style={
-          native
-            ? { position: "absolute", inset: 0, width: "100%", height: "100%" }
-            : { display: "none" }
-        }
-      >
-        {native ? (
-          <div
-            ref={contentRef}
-            style={{
-              position: "relative",
-              width: "100%",
-              height: "100%",
-              overflow: "auto",
-            }}
-          >
-            {children}
-          </div>
-        ) : null}
-      </canvas>
-      {!native ? (
-        <div
-          ref={contentRef}
-          style={{
-            position: "relative",
-            width: "100%",
-            height: "100%",
-            overflow: "auto",
-          }}
-        >
-          {children}
-        </div>
-      ) : null}
       <canvas
         ref={outputRef}
         aria-hidden
@@ -946,6 +894,10 @@ export function GlyphRain({
           pointerEvents: "none",
         }}
       />
+      {/* Keep interactive content in the DOM even when canvas capture APIs exist. */}
+      <div ref={contentRef} style={{ position: "relative" }}>
+        {children}
+      </div>
     </div>
   );
 }
